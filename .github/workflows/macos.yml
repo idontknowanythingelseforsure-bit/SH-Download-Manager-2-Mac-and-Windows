@@ -1,0 +1,70 @@
+name: macOS Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  geo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: IP-to-country table
+        run: python3 tools/geo/build.py --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geo-data
+          path: crates/geo/data/*
+          retention-days: 7
+
+  macos:
+    needs: geo
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: geo-data
+          path: crates/geo/data
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-${{ hashFiles('Cargo.lock') }}
+          restore-keys: macos-
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Safari extension relay selftest
+        run: |
+          cargo build --release --locked -p mdm-nmhost
+          bash tools/safari/selftest.sh target/release/shdownloadmanager2-nmhost
+
+      - name: Universal macOS .dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/installer/build-macos.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: target/dist/*
