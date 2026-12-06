@@ -13,12 +13,12 @@ use crate::winui::{self, ButtonKind, r};
 
 /// The repository: problem reports, releases, source, licences.
 pub const REPO: &str =
-    "https://github.com/idontknowanythingelseforsure-bit/SH-Download-Manager-2-Mac";
+    "https://github.com/idontknowanythingelseforsure-bit/SH-Download-Manager-2-Mac-and-Windows";
 /// This fork's repository stands in for the creator's GitHub Sponsors page: Help → Support SHDM2,
 /// About's last line.
 pub const SPONSORS: &str =
-    "https://github.com/idontknowanythingelseforsure-bit/SH-Download-Manager-2-Mac";
-const LATEST: &str = "https://api.github.com/repos/idontknowanythingelseforsure-bit/SH-Download-Manager-2-Mac/releases/latest";
+    "https://github.com/idontknowanythingelseforsure-bit/SH-Download-Manager-2-Mac-and-Windows";
+const LATEST: &str = "https://api.github.com/repos/idontknowanythingelseforsure-bit/SH-Download-Manager-2-Mac-and-Windows/releases/latest";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = env!("MDM_COMMIT");
 /// While SHDM2 runs, the automatic check comes again this often (it also checks at every start).
