@@ -304,10 +304,9 @@ fn zen_and_helium_alone_are_registered() {
     assert!(manifest(&mozilla_hosts)["allowed_extensions"].is_array());
     // One copy of the extension connects: the app folder's (the fork has no store listing yet).
     let origins = manifest(&helium_hosts)["allowed_origins"].clone();
-    for id in ["ihnlljappgaieccemehoanidljoamjhp"] {
-        let origin = serde_json::json!(format!("chrome-extension://{id}/"));
-        assert!(origins.as_array().unwrap().contains(&origin), "{origins}");
-    }
+    let id = "ihnlljappgaieccemehoanidljoamjhp";
+    let origin = serde_json::json!(format!("chrome-extension://{id}/"));
+    assert!(origins.as_array().unwrap().contains(&origin), "{origins}");
     host("--unregister");
     for dir in [&mozilla_hosts, &helium_hosts] {
         assert!(!dir.join("com.shdownloadmanager2.host.json").exists());

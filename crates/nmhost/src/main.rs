@@ -1161,17 +1161,16 @@ mod tests {
     #[test]
     fn unpacked_extension_allowed() {
         let manifest = chromium_manifest(&this_program().unwrap());
-        for id in ["ihnlljappgaieccemehoanidljoamjhp"] {
-            let o = format!("chrome-extension://{id}/");
-            assert!(
-                manifest["allowed_origins"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&serde_json::json!(o)),
-                "{manifest}"
-            );
-            assert!(our_caller(&[o]));
-        }
+        let id = "ihnlljappgaieccemehoanidljoamjhp";
+        let o = format!("chrome-extension://{id}/");
+        assert!(
+            manifest["allowed_origins"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(o)),
+            "{manifest}"
+        );
+        assert!(our_caller(&[o]));
         assert!(!our_caller(&[
             "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".into()
         ]));
