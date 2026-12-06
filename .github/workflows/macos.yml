@@ -52,7 +52,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace
+        run: |
+          cargo build -p mdm-crash --examples
+          cargo test --workspace
 
       - name: Safari extension relay selftest
         run: |

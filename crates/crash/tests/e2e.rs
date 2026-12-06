@@ -7,16 +7,25 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn crashy() -> PathBuf {
-    // target/<profile>/deps/e2e-… → target/<profile>/examples/crashy
-    let mut p = std::env::current_exe().unwrap();
-    p.pop();
-    p.pop();
-    p.push("examples");
-    p.push(if cfg!(windows) {
+    let exe = std::env::current_exe().unwrap();
+    let bin = if cfg!(windows) {
         "crashy.exe"
     } else {
         "crashy"
-    });
+    };
+    if let Some(found) = exe
+        .ancestors()
+        .map(|d| d.join("examples").join(bin))
+        .find(|p| p.is_file())
+    {
+        return found;
+    }
+    // target/<profile>/deps/e2e-… → target/<profile>/examples/crashy
+    let mut p = exe;
+    p.pop();
+    p.pop();
+    p.push("examples");
+    p.push(bin);
     p
 }
 
