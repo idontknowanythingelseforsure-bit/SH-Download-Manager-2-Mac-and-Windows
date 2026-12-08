@@ -24,21 +24,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Ensure Android NDK & build-tools
+      - name: Configure Android SDK & NDK
         run: |
-          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-            LATEST_NDK=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -n "$LATEST_NDK" ]; then
-              echo "ANDROID_NDK_HOME=$LATEST_NDK" >> "$GITHUB_ENV"
-            else
-              yes | sdkmanager --install "ndk;27.2.12479018" >/dev/null
-              echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-            fi
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" "platform-tools" >/dev/null
+          LATEST_NDK=$(ls -d "$SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$LATEST_NDK" ]; then
+            "$SDKMGR" "ndk;27.2.12479018" >/dev/null
+            LATEST_NDK="$SDK_ROOT/ndk/27.2.12479018"
           fi
-          yes | sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          echo "ANDROID_NDK_HOME=$LATEST_NDK" >> "$GITHUB_ENV"
+          echo "Using ANDROID_HOME=$SDK_ROOT and ANDROID_NDK_HOME=$LATEST_NDK"
 
       - name: Install Rust toolchain (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
