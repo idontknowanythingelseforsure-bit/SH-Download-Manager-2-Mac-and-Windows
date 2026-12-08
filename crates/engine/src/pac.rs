@@ -5,14 +5,20 @@
 //! host. The script comes from the network: it gets the language only (no files, no modules),
 //! limited memory and a limited time.
 
+#[cfg(not(target_os = "android"))]
 use std::cell::Cell;
 use std::collections::HashMap;
+#[cfg(not(target_os = "android"))]
 use std::net::{IpAddr, ToSocketAddrs};
+#[cfg(not(target_os = "android"))]
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "android"))]
 use rquickjs::prelude::{Coerced, Opt};
+#[cfg(not(target_os = "android"))]
 use rquickjs::{CatchResultExt, Context, Function, Runtime, Value};
 use url::Url;
 
@@ -78,12 +84,23 @@ pub fn parse(answer: &str) -> Vec<Route> {
 /// stops there, short of the thread's own) and running time (the system's DNS answers not
 /// counted, up to `DNS_LIMIT` of them: a script that keeps looking up slow names still ends).
 /// Past one it stops with an error.
+#[cfg(not(target_os = "android"))]
 const MEMORY_LIMIT: usize = 32 << 20;
+#[cfg(not(target_os = "android"))]
 const STACK_LIMIT: usize = 512 << 10;
+#[cfg(not(target_os = "android"))]
 const TIME_LIMIT: Duration = Duration::from_secs(2);
+#[cfg(not(target_os = "android"))]
 const DNS_LIMIT: Duration = Duration::from_secs(30);
 
 /// Run the script and call `FindProxyForURL(url, host)`.
+#[cfg(target_os = "android")]
+fn run(_script: &str, _url: &str, _host: &str) -> Result<String, String> {
+    Err("PAC scripts are not evaluated natively on Android".to_owned())
+}
+
+/// Run the script and call `FindProxyForURL(url, host)`.
+#[cfg(not(target_os = "android"))]
 fn run(script: &str, url: &str, host: &str) -> Result<String, String> {
     let rt = Runtime::new().map_err(|e| e.to_string())?;
     rt.set_memory_limit(MEMORY_LIMIT);
@@ -124,6 +141,7 @@ fn run(script: &str, url: &str, host: &str) -> Result<String, String> {
 }
 
 /// `__mdmResolve(host)`: the host's first IPv4 address, or "".
+#[cfg(not(target_os = "android"))]
 fn resolve(host: &str) -> String {
     (host, 0)
         .to_socket_addrs()
@@ -135,6 +153,7 @@ fn resolve(host: &str) -> String {
 
 /// `__mdmMyIp()`: this computer's address on its network (the one a connection out would use;
 /// nothing is sent), else 127.0.0.1.
+#[cfg(not(target_os = "android"))]
 fn my_ip() -> String {
     crate::net::source_address(IpAddr::from([192, 0, 2, 1]))
         .unwrap_or(IpAddr::from([127, 0, 0, 1]))
@@ -142,6 +161,7 @@ fn my_ip() -> String {
 }
 
 /// The functions PAC scripts may call (as browsers provide them).
+#[cfg(not(target_os = "android"))]
 const HELPERS: &str = r#"
 function isPlainHostName(host) { return String(host).indexOf('.') < 0; }
 function dnsDomainIs(host, domain) {
@@ -237,7 +257,7 @@ function dateRange() {
 function alert() {}
 "#;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
 
