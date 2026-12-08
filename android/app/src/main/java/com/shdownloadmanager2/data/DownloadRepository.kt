@@ -99,7 +99,7 @@ class DownloadRepository(private val context: Context) {
         return runCatching {
             val root = JSONObject(rawJson)
             if (!root.optBoolean("ok", false)) return emptyList()
-            val arr = root.optJSONArray("data") ?: return emptyList()
+            val arr = root.optJSONArray("items") ?: return emptyList()
             val out = ArrayList<DownloadItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -201,7 +201,7 @@ class DownloadRepository(private val context: Context) {
         if (resp.optBoolean("ok", false)) {
             refreshMergedDownloads()
             _messages.tryEmit("Download started")
-            Result.success(resp.optJSONObject("data")?.optString("id") ?: "")
+            Result.success(resp.optString("id"))
         } else {
             val err = resp.optString("error", "Failed to start download")
             _messages.tryEmit(err)
@@ -210,7 +210,7 @@ class DownloadRepository(private val context: Context) {
     }
 
     suspend fun inspectVideo(url: String): Result<InspectedVideo> = withContext(Dispatchers.IO) {
-        VideoEngine.inspectUrl(url.trim())
+        VideoEngine.inspectUrl(context, url.trim())
     }
 
     fun startVideoDownload(video: InspectedVideo, option: VideoFormatOption) {
@@ -246,6 +246,7 @@ class DownloadRepository(private val context: Context) {
             formatSpec = option.formatExpr,
             isAudioOnly = option.isAudioOnly,
             audioExt = option.outputExt,
+            audioBitrateOpt = option.audioBitrateOpt,
             mimeType = FileActions.guessMimeType(expectedPath)
         )
         videoItems[id] = item
@@ -261,6 +262,7 @@ class DownloadRepository(private val context: Context) {
             var lastBytes = item.downloadedBytes
             var lastTick = System.currentTimeMillis()
             val res = VideoEngine.executeDownload(
+                context = context,
                 processId = item.id,
                 url = item.url,
                 targetPathWithoutExt = targetNoExt,
@@ -324,14 +326,15 @@ class DownloadRepository(private val context: Context) {
             }.onFailure { err ->
                 val currentAfter = videoItems[item.id] ?: return@onFailure
                 if (currentAfter.status != DownloadStatus.PAUSED) {
+                    val conciseErr = VideoEngine.condenseError(err.message)
                     videoItems[item.id] = currentAfter.copy(
                         status = DownloadStatus.FAILED,
                         speedBps = 0L,
-                        error = err.message ?: "Video download failed"
+                        error = conciseErr
                     )
                     saveVideoItems()
                     refreshMergedDownloads()
-                    _messages.tryEmit("Failed: ${err.message ?: "Video download error"}")
+                    _messages.tryEmit("Failed: $conciseErr")
                 }
             }
         }
@@ -363,7 +366,7 @@ class DownloadRepository(private val context: Context) {
             videoItems[id] = resumed
             saveVideoItems()
             refreshMergedDownloads()
-            launchVideoWorker(resumed, baseNoExt, null)
+            launchVideoWorker(resumed, baseNoExt, vItem.audioBitrateOpt)
             _messages.tryEmit("Resumed video download")
             return
         }
@@ -423,13 +426,25 @@ class DownloadRepository(private val context: Context) {
 
     suspend fun lookupTorrent(source: String, isFilePath: Boolean): Result<InspectedTorrent> = withContext(Dispatchers.IO) {
         runCatching {
-            val raw = NativeBridge.nativeLookupTorrent(source.trim(), isFilePath)
+            val trimmed = source.trim()
+            var effectiveSource = trimmed
+            var effectiveIsFile = isFilePath
+            if (!isFilePath && (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true))) {
+                val cacheDir = File(context.cacheDir, "torrents").apply { mkdirs() }
+                val tmpFile = File(cacheDir, "remote_${System.currentTimeMillis()}.torrent")
+                java.net.URL(trimmed).openStream().use { input ->
+                    tmpFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                effectiveSource = tmpFile.absolutePath
+                effectiveIsFile = true
+            }
+
+            val raw = NativeBridge.nativeLookupTorrent(effectiveSource, effectiveIsFile)
             val root = JSONObject(raw)
             if (!root.optBoolean("ok", false)) {
                 throw IllegalStateException(root.optString("error", "Torrent lookup failed"))
             }
-            val data = root.getJSONObject("data")
-            val filesArr = data.optJSONArray("files") ?: JSONArray()
+            val filesArr = root.optJSONArray("files") ?: JSONArray()
             val files = ArrayList<TorrentFileEntry>(filesArr.length())
             for (i in 0 until filesArr.length()) {
                 val f = filesArr.getJSONObject(i)
@@ -440,12 +455,14 @@ class DownloadRepository(private val context: Context) {
                     selected = true
                 )
             }
+            val resolvedTorrentPath = root.optString("torrentPath").ifBlank { effectiveSource }
             InspectedTorrent(
-                source = source.trim(),
-                isFilePath = isFilePath,
-                infoHash = data.optString("infoHash"),
-                name = data.optString("name").ifBlank { "Torrent" },
-                totalBytes = data.optLong("totalSize", 0L),
+                source = trimmed,
+                torrentPath = resolvedTorrentPath,
+                isFilePath = effectiveIsFile,
+                infoHash = root.optString("infoHash"),
+                name = root.optString("name").ifBlank { "Torrent" },
+                totalBytes = root.optLong("totalSize", 0L),
                 files = files
             )
         }
@@ -458,7 +475,7 @@ class DownloadRepository(private val context: Context) {
         runCatching {
             val destDir = FileActions.subfolderFor(context, "Torrents").absolutePath
             val req = JSONObject().apply {
-                put("torrentPath", torrent.source)
+                put("torrentPath", torrent.torrentPath)
                 put("destDir", destDir)
                 put("selectedIndices", JSONArray(selectedIndices))
                 put("paused", false)
@@ -521,6 +538,7 @@ class DownloadRepository(private val context: Context) {
                     put("formatSpec", item.formatSpec ?: "")
                     put("isAudioOnly", item.isAudioOnly)
                     put("audioExt", item.audioExt)
+                    put("audioBitrateOpt", item.audioBitrateOpt ?: "")
                     put("mimeType", item.mimeType)
                     put("error", item.error ?: "")
                 }
@@ -563,6 +581,7 @@ class DownloadRepository(private val context: Context) {
                     formatSpec = o.optString("formatSpec").takeIf { it.isNotBlank() },
                     isAudioOnly = o.optBoolean("isAudioOnly", false),
                     audioExt = o.optString("audioExt", "mp4"),
+                    audioBitrateOpt = o.optString("audioBitrateOpt").takeIf { it.isNotBlank() },
                     mimeType = o.optString("mimeType", FileActions.guessMimeType(destPath))
                 )
             }

@@ -7,8 +7,11 @@ import android.os.Build
 import android.util.Log
 import com.shdownloadmanager2.data.DownloadRepository
 import com.shdownloadmanager2.native.NativeBridge
-import com.yausername.ffmpeg.FFmpeg
-import com.yausername.youtubedl_android.YoutubeDL
+import com.shdownloadmanager2.video.VideoEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 class ShdmApplication : Application() {
@@ -18,6 +21,8 @@ class ShdmApplication : Application() {
 
     var ytDlpReady: Boolean = false
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -31,16 +36,15 @@ class ShdmApplication : Application() {
         }.getOrNull()
         Log.i(TAG, "Rust core init: $initResult")
 
-        try {
-            YoutubeDL.getInstance().init(this)
-            FFmpeg.getInstance().init(this)
-            ytDlpReady = true
-            Log.i(TAG, "YoutubeDL & FFmpeg initialized")
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to initialize YoutubeDL / FFmpeg", t)
-        }
-
+        ytDlpReady = VideoEngine.ensureInitialized(this)
         repository = DownloadRepository(this)
+
+        // Automatically update yt-dlp in background if stale so YouTube/FB/IG work immediately
+        appScope.launch {
+            runCatching {
+                VideoEngine.ensureUpdatedIfNeeded(this@ShdmApplication, force = false)
+            }
+        }
     }
 
     private fun createNotificationChannels() {

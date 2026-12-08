@@ -231,6 +231,14 @@ fun BrowserScreen(
                                 }
                             }
 
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                if (!url.isNullOrBlank()) {
+                                    currentUrl = url
+                                    addressInput = url
+                                    canGoBack = view?.canGoBack() == true
+                                }
+                            }
+
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val reqUrl = request?.url?.toString() ?: return false
                                 if (reqUrl.startsWith("magnet:", ignoreCase = true) || reqUrl.endsWith(".torrent", ignoreCase = true)) {
@@ -273,7 +281,8 @@ fun BrowserScreen(
         // Green Floating "Video found" pill (or "Download page media")
         ExtendedFloatingActionButton(
             onClick = {
-                val target = if (DownloadRepository.looksLikeVideoPage(currentUrl)) currentUrl else (detectedMediaUrl ?: currentUrl)
+                val activeUrl = webViewRef?.url ?: currentUrl
+                val target = if (DownloadRepository.looksLikeVideoPage(activeUrl)) activeUrl else (detectedMediaUrl ?: activeUrl)
                 onVideoDetectedDownload(target)
             },
             containerColor = if (pageLooksPlayable) Color(0xFF22C55E) else MaterialTheme.colorScheme.primaryContainer,

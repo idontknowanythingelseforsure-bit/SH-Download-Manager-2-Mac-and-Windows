@@ -48,6 +48,7 @@ data class DownloadItem(
     val formatSpec: String? = null,
     val isAudioOnly: Boolean = false,
     val audioExt: String = "mp4",
+    val audioBitrateOpt: String? = null,
     val mimeType: String = "application/octet-stream",
     val queueId: String = "main"
 ) {
@@ -105,6 +106,7 @@ data class TorrentFileEntry(
 
 data class InspectedTorrent(
     val source: String,
+    val torrentPath: String,
     val isFilePath: Boolean,
     val infoHash: String,
     val name: String,
