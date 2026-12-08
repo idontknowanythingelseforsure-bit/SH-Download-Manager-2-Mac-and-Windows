@@ -66,49 +66,21 @@ object VideoEngine {
                 return@synchronized "Up to date"
             }
 
-            var message = "Up to date"
-            val channelsToTry = if (preferNightly) {
-                listOfNotNull(
-                    findChannel("NIGHTLY"),
-                    findChannel("STABLE"),
-                    null
-                )
+            val res = runCatching {
+                YoutubeDL.getInstance().updateYoutubeDL(appCtx)
+            }
+            if (res.isSuccess) {
+                val statusName = res.getOrNull()?.name ?: "DONE"
+                prefs.edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
+                updatedThisSession = true
+                Log.i(TAG, "yt-dlp update succeeded: $statusName")
+                "yt-dlp updated ($statusName)"
             } else {
-                listOfNotNull(
-                    findChannel("STABLE"),
-                    findChannel("NIGHTLY"),
-                    null
-                )
+                val err = res.exceptionOrNull()
+                Log.w(TAG, "yt-dlp update attempt failed", err)
+                err?.message ?: "Update failed"
             }
-
-            for (ch in channelsToTry.distinct()) {
-                val res = runCatching {
-                    if (ch != null) {
-                        YoutubeDL.getInstance().updateYoutubeDL(appCtx, ch)
-                    } else {
-                        YoutubeDL.getInstance().updateYoutubeDL(appCtx)
-                    }
-                }
-                if (res.isSuccess) {
-                    val statusName = res.getOrNull()?.name ?: "DONE"
-                    prefs.edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
-                    updatedThisSession = true
-                    message = "yt-dlp updated ($statusName)"
-                    Log.i(TAG, "yt-dlp update succeeded via ${ch?.name ?: "default"}: $statusName")
-                    break
-                } else {
-                    Log.w(TAG, "yt-dlp update attempt (${ch?.name ?: "default"}) failed", res.exceptionOrNull())
-                    message = res.exceptionOrNull()?.message ?: "Update failed"
-                }
-            }
-            message
         }
-    }
-
-    private fun findChannel(keyword: String): YoutubeDL.UpdateChannel? {
-        return runCatching {
-            YoutubeDL.UpdateChannel.values().firstOrNull { it.name.contains(keyword, ignoreCase = true) }
-        }.getOrNull()
     }
 
     private fun isYouTubeUrl(url: String): Boolean {
