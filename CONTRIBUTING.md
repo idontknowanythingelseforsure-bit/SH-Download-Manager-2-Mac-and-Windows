@@ -1,7 +1,6 @@
 # Contributing
 
-Thanks for helping with Mister Download Manager. Bug reports, ideas, translation fixes and pull
-requests are all welcome.
+Welcome All.
 
 ## Getting set up
 
