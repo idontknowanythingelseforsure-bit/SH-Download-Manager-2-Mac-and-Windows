@@ -29,6 +29,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -63,7 +64,8 @@ fun VideoQualityScreen(
     initialUrl: String,
     onBack: () -> Unit,
     onInspect: suspend (String) -> Result<InspectedVideo>,
-    onStartVideoDownload: (InspectedVideo, VideoFormatOption) -> Unit
+    onStartVideoDownload: (InspectedVideo, VideoFormatOption) -> Unit,
+    onOpenInBrowser: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var urlInput by remember { mutableStateOf(initialUrl) }
@@ -181,17 +183,34 @@ fun VideoQualityScreen(
 
             if (errorMsg != null) {
                 item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = errorMsg ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(14.dp)
-                        )
+                    val errText = errorMsg ?: ""
+                    val needsAuthHint = errText.contains("login", true) ||
+                        errText.contains("cookies", true) ||
+                        errText.contains("rate-limit", true) ||
+                        urlInput.contains("instagram.com", true) ||
+                        urlInput.contains("facebook.com", true)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = errText,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                        if (needsAuthHint && urlInput.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { onOpenInBrowser(urlInput.trim()) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text("Sign in via Built-in Browser (Shares Cookies)")
+                            }
+                        }
                     }
                 }
             }

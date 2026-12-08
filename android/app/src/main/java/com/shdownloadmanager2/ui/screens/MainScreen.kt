@@ -74,6 +74,7 @@ fun MainScreen(
 
     var currentTab by remember { mutableStateOf(MainTab.DOWNLOADS) }
     var overlay by remember { mutableStateOf<OverlayScreen?>(null) }
+    var browserStartUrl by remember { mutableStateOf<String?>(null) }
     var showAddUrlDialog by remember { mutableStateOf<String?>(null) }
     var openWithTargetItem by remember { mutableStateOf<DownloadItem?>(null) }
     var openFolderTargetItem by remember { mutableStateOf<DownloadItem?>(null) }
@@ -167,6 +168,11 @@ fun MainScreen(
                             repository.startVideoDownload(info, opt)
                             overlay = null
                             currentTab = MainTab.DOWNLOADS
+                        },
+                        onOpenInBrowser = { targetUrl ->
+                            browserStartUrl = targetUrl
+                            overlay = null
+                            currentTab = MainTab.BROWSER
                         }
                     )
                 }
@@ -214,6 +220,7 @@ fun MainScreen(
 
                         MainTab.BROWSER -> {
                             BrowserScreen(
+                                initialUrl = browserStartUrl,
                                 adBlockEnabled = adBlockEnabled,
                                 onToggleAdBlock = { repository.setAdBlockEnabled(it) },
                                 onVideoDetectedDownload = { url -> overlay = OverlayScreen.VideoQuality(url) },

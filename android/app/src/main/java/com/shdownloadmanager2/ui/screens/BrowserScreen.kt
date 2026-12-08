@@ -2,6 +2,7 @@ package com.shdownloadmanager2.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -74,6 +75,7 @@ private val QUICK_SITES = listOf(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
+    initialUrl: String? = null,
     adBlockEnabled: Boolean,
     onToggleAdBlock: (Boolean) -> Unit,
     onVideoDetectedDownload: (String) -> Unit,
@@ -81,8 +83,9 @@ fun BrowserScreen(
     onTorrentDownload: (String) -> Unit
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
-    var addressInput by remember { mutableStateOf("https://m.youtube.com") }
-    var currentUrl by remember { mutableStateOf("https://m.youtube.com") }
+    val startUrl = initialUrl?.takeIf { it.isNotBlank() } ?: "https://m.youtube.com"
+    var addressInput by remember(startUrl) { mutableStateOf(startUrl) }
+    var currentUrl by remember(startUrl) { mutableStateOf(startUrl) }
     var progress by remember { mutableIntStateOf(100) }
     var blockedCount by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -199,6 +202,8 @@ fun BrowserScreen(
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = true
@@ -224,6 +229,7 @@ fun BrowserScreen(
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
+                                CookieManager.getInstance().flush()
                                 if (!url.isNullOrBlank()) {
                                     currentUrl = url
                                     addressInput = url

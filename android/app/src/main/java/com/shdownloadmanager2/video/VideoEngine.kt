@@ -116,35 +116,68 @@ object VideoEngine {
         return low.contains("youtube.com") || low.contains("youtu.be")
     }
 
+    private fun isInstagramUrl(url: String): Boolean {
+        return url.lowercase().contains("instagram.com")
+    }
+
+    private fun instagramEmbedUrl(url: String): String? {
+        val match = Regex("""https?://(?:www\.)?instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+            .find(url) ?: return null
+        val code = match.groupValues.getOrNull(1) ?: return null
+        return "https://www.instagram.com/p/$code/embed/"
+    }
+
+    private fun applyCommonOptions(
+        context: Context,
+        request: YoutubeDLRequest,
+        url: String,
+        playerClient: String?
+    ) {
+        request.addOption("--no-playlist")
+        request.addOption("--no-warnings")
+        request.addOption("--no-update")
+        request.addOption("--force-ipv4")
+        request.addOption("--geo-bypass")
+        CookieBridge.exportCookiesFile(context, url)?.let { cookieFile ->
+            request.addOption("--cookies", cookieFile.absolutePath)
+        }
+        if (isInstagramUrl(url) || url.lowercase().contains("facebook.com") || url.lowercase().contains("fb.watch")) {
+            request.addOption(
+                "--user-agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            )
+        }
+        if (!playerClient.isNullOrBlank()) {
+            request.addOption("--extractor-args", "youtube:player_client=$playerClient")
+        }
+    }
+
     fun inspectUrl(context: Context, url: String): Result<InspectedVideo> = runCatching {
         ensureUpdatedIfNeeded(context, force = false)
 
-        val clientProfiles = if (isYouTubeUrl(url)) {
-            listOf(
-                "android,web_safari",
-                "android_vr,tv,mweb",
-                null
+        val candidates: List<Pair<String, String?>> = when {
+            isYouTubeUrl(url) -> listOf(
+                url to "android,web_safari",
+                url to "android_vr,tv,mweb",
+                url to null
             )
-        } else {
-            listOf<String?>(null)
+            isInstagramUrl(url) -> listOfNotNull(
+                url to null,
+                instagramEmbedUrl(url)?.let { it to null }
+            )
+            else -> listOf(url to null)
         }
 
         var lastError: Throwable? = null
-        for ((idx, playerClient) in clientProfiles.withIndex()) {
-            if (idx > 0 && isYouTubeUrl(url)) {
+        for ((idx, pair) in candidates.withIndex()) {
+            val (targetUrl, playerClient) = pair
+            if (idx > 0) {
                 ensureUpdatedIfNeeded(context, force = true, preferNightly = true)
             }
             val attempt = runCatching {
-                val request = YoutubeDLRequest(url).apply {
+                val request = YoutubeDLRequest(targetUrl).apply {
                     addOption("--dump-single-json")
-                    addOption("--no-playlist")
-                    addOption("--no-warnings")
-                    addOption("--no-update")
-                    addOption("--force-ipv4")
-                    addOption("--geo-bypass")
-                    if (!playerClient.isNullOrBlank()) {
-                        addOption("--extractor-args", "youtube:player_client=$playerClient")
-                    }
+                    applyCommonOptions(context, this, targetUrl, playerClient)
                 }
                 val response = YoutubeDL.getInstance().execute(request)
                 val raw = response.out.trim()
@@ -156,9 +189,9 @@ object VideoEngine {
                 return@runCatching attempt.getOrThrow()
             }
             lastError = attempt.exceptionOrNull()
-            Log.w(TAG, "inspectUrl attempt #$idx (client=$playerClient) failed", lastError)
+            Log.w(TAG, "inspectUrl attempt #$idx (url=$targetUrl client=$playerClient) failed", lastError)
         }
-        throw lastError ?: IllegalStateException("Failed to inspect video URL.")
+        throw IllegalStateException(condenseError(lastError?.message))
     }
 
     private fun parseInspectedVideo(url: String, obj: JSONObject): InspectedVideo {
@@ -355,16 +388,10 @@ object VideoEngine {
                     addOption("-f", expr)
                     addOption("-o", "$targetPathWithoutExt.%(ext)s")
                     addOption("--continue")
-                    addOption("--no-playlist")
                     addOption("--newline")
                     addOption("--no-mtime")
-                    addOption("--no-update")
-                    addOption("--force-ipv4")
-                    addOption("--geo-bypass")
                     addOption("--retries", "3")
-                    if (!client.isNullOrBlank()) {
-                        addOption("--extractor-args", "youtube:player_client=$client")
-                    }
+                    applyCommonOptions(context, this, url, client)
                     if (isAudioOnly) {
                         addOption("-x")
                         addOption("--audio-format", outputExt)
