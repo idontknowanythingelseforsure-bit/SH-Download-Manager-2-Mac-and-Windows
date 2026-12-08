@@ -49,6 +49,8 @@ data class DownloadItem(
     val isAudioOnly: Boolean = false,
     val audioExt: String = "mp4",
     val audioBitrateOpt: String? = null,
+    val playerClient: String? = null,
+    val useRemoteEjs: Boolean = true,
     val mimeType: String = "application/octet-stream",
     val queueId: String = "main"
 ) {
@@ -94,6 +96,8 @@ data class InspectedVideo(
     val uploader: String,
     val durationSeconds: Long,
     val thumbnailUrl: String?,
+    val playerClient: String? = null,
+    val useRemoteEjs: Boolean = true,
     val options: List<VideoFormatOption>
 )
 

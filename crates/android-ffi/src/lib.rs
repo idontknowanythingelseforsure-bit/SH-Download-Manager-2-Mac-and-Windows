@@ -23,6 +23,53 @@ use url::Url;
 
 static CORE: OnceLock<Arc<AppCore>> = OnceLock::new();
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static PANIC_HOOK_INIT: std::sync::Once = std::sync::Once::new();
+static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+fn install_panic_hook() {
+    PANIC_HOOK_INIT.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            let msg = if let Some(s) = info.payload().downcast_ref::<&'static str>() {
+                (*s).to_owned()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "non-string panic payload".to_owned()
+            };
+            if let Ok(mut guard) = LAST_PANIC.lock() {
+                *guard = Some(format!("Rust panic at {loc}: {msg}"));
+            }
+            prev(info);
+        }));
+    });
+}
+
+fn take_last_panic(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Ok(mut guard) = LAST_PANIC.lock()
+        && let Some(msg) = guard.take()
+    {
+        return msg;
+    }
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        format!("Rust panic: {s}")
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        format!("Rust panic: {s}")
+    } else {
+        "Rust panic".to_owned()
+    }
+}
+
+fn android_torrent_config(data_dir: &Path) -> TorrentConfig {
+    let mut cfg = TorrentConfig::new(data_dir.join("torrent_state"));
+    cfg.upnp = false;
+    cfg.lsd = false;
+    cfg
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -136,7 +183,7 @@ impl AppCore {
 
         let has_torrents = store.items.iter().any(|r| r.kind == ItemKind::Torrent);
         let torrents = if has_torrents {
-            let cfg = TorrentConfig::new(data_dir.join("torrent_state"));
+            let cfg = android_torrent_config(&data_dir);
             rt.block_on(Torrents::start(cfg)).ok().map(Arc::new)
         } else {
             None
@@ -154,21 +201,27 @@ impl AppCore {
                 global_speed_limit_bps: store.global_speed_limit_bps,
             }),
         };
-        core.save_locked(&core.state.lock().unwrap());
+        let st = core.lock_state();
+        core.save_locked(&st);
+        drop(st);
         Ok(core)
     }
 
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, AppState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn ensure_torrents(&self) -> Result<Arc<Torrents>, String> {
-        if let Some(t) = self.state.lock().unwrap().torrents.clone() {
+        if let Some(t) = self.lock_state().torrents.clone() {
             return Ok(t);
         }
-        let cfg = TorrentConfig::new(self.data_dir.join("torrent_state"));
+        let cfg = android_torrent_config(&self.data_dir);
         let t = self
             .rt
             .block_on(Torrents::start(cfg))
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         if let Some(existing) = &st.torrents {
             return Ok(existing.clone());
         }
@@ -279,7 +332,7 @@ impl AppCore {
             user_agent: req.user_agent,
         };
 
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         st.records.insert(0, rec.clone());
         st.active_http.insert(
             id.clone(),
@@ -297,7 +350,7 @@ impl AppCore {
 
     fn pause(&self, id: &str) -> serde_json::Value {
         let (kind, hash) = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if let Some(active) = st.active_http.remove(id) {
                 active.dl.cancel();
                 let _ = self.rt.block_on(active.dl.wait());
@@ -326,7 +379,7 @@ impl AppCore {
             && let Ok(torrents) = self.ensure_torrents()
         {
             let _ = self.rt.block_on(torrents.pause(&hash));
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if let Some(rec) = st.records.iter_mut().find(|r| r.id == id) {
                 rec.status = ItemStatus::Paused;
                 rec.speed_bps = 0;
@@ -339,7 +392,7 @@ impl AppCore {
 
     fn resume(&self, id: &str) -> serde_json::Value {
         let rec_opt = {
-            let st = self.state.lock().unwrap();
+            let st = self.lock_state();
             if st.active_http.contains_key(id) {
                 return serde_json::json!({ "ok": true });
             }
@@ -360,7 +413,7 @@ impl AppCore {
             if let Err(e) = self.rt.block_on(torrents.resume(hash)) {
                 return serde_json::json!({ "ok": false, "error": e.to_string() });
             }
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if let Some(item) = st.records.iter_mut().find(|r| r.id == id) {
                 item.status = ItemStatus::Downloading;
                 item.error = None;
@@ -406,7 +459,7 @@ impl AppCore {
             )
         };
 
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         st.active_http.insert(
             id.to_owned(),
             ActiveHttp {
@@ -426,7 +479,7 @@ impl AppCore {
 
     fn remove(&self, id: &str, delete_files: bool) -> serde_json::Value {
         let removed = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.lock_state();
             if let Some(active) = st.active_http.remove(id) {
                 active.dl.cancel();
                 let _ = self.rt.block_on(active.dl.wait());
@@ -460,7 +513,7 @@ impl AppCore {
     fn set_global_speed_limit(&self, bps: u64) -> serde_json::Value {
         let limit = (bps > 0).then_some(bps);
         self.global_limiter.set(limit);
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         st.global_speed_limit_bps = limit;
         if let Some(t) = &st.torrents {
             t.set_download_limit(limit);
@@ -471,7 +524,7 @@ impl AppCore {
 
     fn set_download_connections(&self, id: &str, connections: u32) -> serde_json::Value {
         let conns = connections.clamp(1, 32);
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         if let Some(rec) = st.records.iter_mut().find(|r| r.id == id) {
             rec.connections = conns;
             self.save_locked(&st);
@@ -597,7 +650,7 @@ impl AppCore {
             Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }),
         };
 
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         if let Some(existing) = st
             .records
             .iter()
@@ -695,7 +748,7 @@ impl AppCore {
     }
 
     fn snapshot(&self) -> serde_json::Value {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.lock_state();
         let mut finished_ids = Vec::new();
         let mut changed = false;
 
@@ -798,7 +851,10 @@ impl AppCore {
                     ItemKind::Torrent => {
                         if let (Some(t), Some(hash)) =
                             (torrents.as_ref(), rec.torrent_hash.as_deref())
-                            && let Ok(ts) = t.stats(hash)
+                            && let Ok(Ok(ts)) =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    t.stats(hash)
+                                }))
                         {
                             rec.downloaded_bytes = ts.done;
                             rec.total_bytes = Some(ts.total);
@@ -891,8 +947,12 @@ fn with_core_json<'local>(
     env: &mut jni::Env<'local>,
     f: impl FnOnce(&AppCore) -> serde_json::Value,
 ) -> jni::errors::Result<JString<'local>> {
+    install_panic_hook();
     let out = match core() {
-        Ok(c) => f(c).to_string(),
+        Ok(c) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(c))) {
+            Ok(val) => val.to_string(),
+            Err(payload) => err_json(take_last_panic(payload)),
+        },
         Err(e) => err_json(e),
     };
     JString::from_str(env, out)
@@ -905,6 +965,7 @@ pub extern "system" fn Java_com_shdownloadmanager2_native_NativeBridge_nativeIni
     context: JObject<'caller>,
     data_dir: JString<'caller>,
 ) -> JString<'caller> {
+    install_panic_hook();
     unowned_env
         .with_env(|env| -> jni::errors::Result<JString<'caller>> {
             #[cfg(target_os = "android")]
@@ -916,12 +977,15 @@ pub extern "system" fn Java_com_shdownloadmanager2_native_NativeBridge_nativeIni
             let out = if CORE.get().is_some() {
                 serde_json::json!({ "ok": true }).to_string()
             } else {
-                match AppCore::new(PathBuf::from(dir)) {
-                    Ok(c) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    AppCore::new(PathBuf::from(dir))
+                })) {
+                    Ok(Ok(c)) => {
                         let _ = CORE.set(Arc::new(c));
                         serde_json::json!({ "ok": true }).to_string()
                     }
-                    Err(e) => err_json(e),
+                    Ok(Err(e)) => err_json(e),
+                    Err(payload) => err_json(take_last_panic(payload)),
                 }
             };
             JString::from_str(env, out)
@@ -1121,5 +1185,49 @@ mod tests {
         let snap = core.snapshot();
         assert_eq!(snap["ok"], serde_json::Value::Bool(true));
         assert!(dir.path().join("android_downloads.json").is_file());
+    }
+
+    #[test]
+    fn snapshot_serializes_items_array_and_recovers_after_unwind() {
+        install_panic_hook();
+        let dir = tempfile::tempdir().unwrap();
+        let core = AppCore::new(dir.path().to_path_buf()).unwrap();
+        {
+            let mut st = core.lock_state();
+            st.records.push(DownloadRecord {
+                id: "dl-99".to_owned(),
+                kind: ItemKind::Torrent,
+                status: ItemStatus::Downloading,
+                title: "Ubuntu ISO".to_owned(),
+                url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+                dest_path: "/tmp/ubuntu".to_owned(),
+                folder_path: "/tmp".to_owned(),
+                total_bytes: Some(1_048_576),
+                downloaded_bytes: 524_288,
+                speed_bps: 1024,
+                eta_seconds: Some(512),
+                resumable: true,
+                connections: 4,
+                active_connections: 2,
+                error: None,
+                created_at_ms: 1_700_000_000_000,
+                torrent_hash: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+                peers_live: 2,
+                peers_seen: 5,
+                uploaded_bytes: 0,
+                headers: HashMap::new(),
+                user_agent: None,
+            });
+        }
+        let snap = core.snapshot();
+        assert_eq!(snap["ok"], serde_json::Value::Bool(true));
+        assert_eq!(snap["items"][0]["id"], "dl-99");
+        assert_eq!(snap["items"][0]["kind"], "torrent");
+
+        let res = std::panic::catch_unwind(|| -> serde_json::Value {
+            panic!("boom {}", 42);
+        });
+        let err_msg = take_last_panic(res.unwrap_err());
+        assert!(err_msg.contains("boom 42"), "got {err_msg}");
     }
 }

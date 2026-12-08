@@ -59,7 +59,9 @@ class DownloadRepository(private val context: Context) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val videoItems = ConcurrentHashMap<String, DownloadItem>()
+    private val rustItemsCache = ConcurrentHashMap<String, DownloadItem>()
     private val activeVideoJobs = ConcurrentHashMap<String, Job>()
+    private var lastSnapshotError: String? = null
 
     init {
         loadSavedVideoItems()
@@ -80,8 +82,31 @@ class DownloadRepository(private val context: Context) {
     }
 
     private fun refreshMergedDownloads() {
-        val rustList = parseRustSnapshot(runCatching { NativeBridge.nativeGetSnapshot() }.getOrNull())
-        val merged = (rustList + videoItems.values)
+        val snapRes = runCatching { NativeBridge.nativeGetSnapshot() }
+        val rawJson = snapRes.getOrNull()
+        val snapErr = snapRes.exceptionOrNull()?.message
+        if (rawJson != null) {
+            val root = runCatching { JSONObject(rawJson) }.getOrNull()
+            if (root != null && root.optBoolean("ok", false)) {
+                lastSnapshotError = null
+                val parsed = parseRustSnapshot(root)
+                rustItemsCache.clear()
+                parsed.forEach { rustItemsCache[it.id] = it }
+            } else {
+                val err = root?.optString("error")?.takeIf { it.isNotBlank() } ?: "Snapshot error"
+                if (err != lastSnapshotError) {
+                    lastSnapshotError = err
+                    Log.w(TAG, "Rust snapshot failed: $err")
+                    _messages.tryEmit(err)
+                }
+            }
+        } else if (!snapErr.isNullOrBlank() && snapErr != lastSnapshotError) {
+            lastSnapshotError = snapErr
+            Log.w(TAG, "NativeBridge.nativeGetSnapshot threw: $snapErr")
+            _messages.tryEmit(snapErr)
+        }
+
+        val merged = (rustItemsCache.values + videoItems.values)
             .sortedByDescending { it.createdAtMs }
         _downloads.value = merged
 
@@ -94,63 +119,61 @@ class DownloadRepository(private val context: Context) {
         DownloadForegroundService.sync(context, active.size, Formatters.speed(totalSpeed))
     }
 
-    private fun parseRustSnapshot(rawJson: String?): List<DownloadItem> {
-        if (rawJson.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val root = JSONObject(rawJson)
-            if (!root.optBoolean("ok", false)) return emptyList()
-            val arr = root.optJSONArray("items") ?: return emptyList()
-            val out = ArrayList<DownloadItem>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val url = o.optString("url")
-                val rawKind = o.optString("kind")
-                val kind = when {
-                    rawKind == "torrent" -> DownloadKind.TORRENT
-                    url.startsWith("ftp://", ignoreCase = true) || url.startsWith("ftps://", ignoreCase = true) -> DownloadKind.FTP
-                    else -> DownloadKind.HTTP
-                }
-                val status = when (o.optString("status")) {
-                    "probing" -> DownloadStatus.PROBING
-                    "downloading" -> DownloadStatus.DOWNLOADING
-                    "paused" -> DownloadStatus.PAUSED
-                    "checking" -> DownloadStatus.CHECKING
-                    "finished" -> DownloadStatus.FINISHED
-                    "failed" -> DownloadStatus.FAILED
-                    else -> DownloadStatus.PAUSED
-                }
-                val destPath = o.optString("destPath")
-                val folderPath = o.optString("folderPath")
-                    .ifBlank { File(destPath).parentFile?.absolutePath ?: FileActions.defaultBaseDownloadDir(context).absolutePath }
-                out += DownloadItem(
-                    id = o.optString("id"),
-                    kind = kind,
-                    status = status,
-                    title = o.optString("title").ifBlank { "Download" },
-                    url = url,
-                    destPath = destPath,
-                    folderPath = folderPath,
-                    totalBytes = o.optLong("totalBytes", 0L),
-                    downloadedBytes = o.optLong("downloadedBytes", 0L),
-                    speedBps = o.optLong("speedBps", 0L),
-                    etaSeconds = if (o.isNull("etaSeconds")) null else o.optLong("etaSeconds"),
-                    resumable = o.optBoolean("resumable", true),
-                    connections = o.optInt("connections", _defaultConnections.value),
-                    activeConnections = o.optInt("activeConnections", 0),
-                    error = if (o.isNull("error")) null else o.optString("error"),
-                    createdAtMs = o.optLong("createdAtMs", 0L),
-                    torrentHash = if (o.isNull("torrentHash")) null else o.optString("torrentHash"),
-                    peersLive = o.optInt("peersLive", 0),
-                    peersSeen = o.optInt("peersSeen", 0),
-                    uploadedBytes = o.optLong("uploadedBytes", 0L),
-                    mimeType = FileActions.guessMimeType(destPath)
-                )
-            }
-            out
-        }.getOrElse {
-            Log.w(TAG, "Failed to parse Rust snapshot", it)
-            emptyList()
+    private fun parseRustSnapshot(root: JSONObject): List<DownloadItem> {
+        val arr = root.optJSONArray("items") ?: return emptyList()
+        val out = ArrayList<DownloadItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            runCatching { parseRustItem(o) }
+                .onSuccess { out += it }
+                .onFailure { Log.w(TAG, "Skipping malformed download record #$i", it) }
         }
+        return out
+    }
+
+    private fun parseRustItem(o: JSONObject): DownloadItem {
+        val url = o.optString("url")
+        val rawKind = o.optString("kind")
+        val kind = when {
+            rawKind == "torrent" -> DownloadKind.TORRENT
+            url.startsWith("ftp://", ignoreCase = true) || url.startsWith("ftps://", ignoreCase = true) -> DownloadKind.FTP
+            else -> DownloadKind.HTTP
+        }
+        val status = when (o.optString("status")) {
+            "probing" -> DownloadStatus.PROBING
+            "downloading" -> DownloadStatus.DOWNLOADING
+            "paused" -> DownloadStatus.PAUSED
+            "checking" -> DownloadStatus.CHECKING
+            "finished" -> DownloadStatus.FINISHED
+            "failed" -> DownloadStatus.FAILED
+            else -> DownloadStatus.PAUSED
+        }
+        val destPath = o.optString("destPath")
+        val folderPath = o.optString("folderPath")
+            .ifBlank { File(destPath).parentFile?.absolutePath ?: FileActions.defaultBaseDownloadDir(context).absolutePath }
+        return DownloadItem(
+            id = o.optString("id"),
+            kind = kind,
+            status = status,
+            title = o.optString("title").ifBlank { "Download" },
+            url = url,
+            destPath = destPath,
+            folderPath = folderPath,
+            totalBytes = if (o.isNull("totalBytes")) 0L else o.optLong("totalBytes", 0L),
+            downloadedBytes = o.optLong("downloadedBytes", 0L),
+            speedBps = o.optLong("speedBps", 0L),
+            etaSeconds = if (o.isNull("etaSeconds")) null else o.optLong("etaSeconds"),
+            resumable = o.optBoolean("resumable", true),
+            connections = o.optInt("connections", _defaultConnections.value),
+            activeConnections = o.optInt("activeConnections", 0),
+            error = if (o.isNull("error")) null else o.optString("error"),
+            createdAtMs = o.optLong("createdAtMs", 0L),
+            torrentHash = if (o.isNull("torrentHash")) null else o.optString("torrentHash"),
+            peersLive = o.optInt("peersLive", 0),
+            peersSeen = o.optInt("peersSeen", 0),
+            uploadedBytes = o.optLong("uploadedBytes", 0L),
+            mimeType = FileActions.guessMimeType(destPath)
+        )
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -199,6 +222,11 @@ class DownloadRepository(private val context: Context) {
         val respRaw = NativeBridge.nativeStartDownload(payload.toString())
         val resp = JSONObject(respRaw)
         if (resp.optBoolean("ok", false)) {
+            resp.optJSONObject("item")?.let {
+                runCatching { parseRustItem(it) }.getOrNull()?.let { parsed ->
+                    rustItemsCache[parsed.id] = parsed
+                }
+            }
             refreshMergedDownloads()
             _messages.tryEmit("Download started")
             Result.success(resp.optString("id"))
@@ -247,6 +275,8 @@ class DownloadRepository(private val context: Context) {
             isAudioOnly = option.isAudioOnly,
             audioExt = option.outputExt,
             audioBitrateOpt = option.audioBitrateOpt,
+            playerClient = video.playerClient,
+            useRemoteEjs = video.useRemoteEjs,
             mimeType = FileActions.guessMimeType(expectedPath)
         )
         videoItems[id] = item
@@ -266,18 +296,25 @@ class DownloadRepository(private val context: Context) {
                 processId = item.id,
                 url = item.url,
                 targetPathWithoutExt = targetNoExt,
-                formatExpr = item.formatSpec ?: "bestvideo+bestaudio/best",
+                formatExpr = item.formatSpec ?: "bv*+ba/b",
                 isAudioOnly = item.isAudioOnly,
                 outputExt = item.audioExt,
-                audioBitrateOpt = audioBitrateOpt
+                audioBitrateOpt = audioBitrateOpt,
+                preferredClient = item.playerClient,
+                preferredRemoteEjs = item.useRemoteEjs
             ) { vp ->
                 val cur = videoItems[item.id] ?: return@executeDownload
                 if (cur.status == DownloadStatus.PAUSED) return@executeDownload
                 val now = System.currentTimeMillis()
                 val pct = vp.percent.coerceIn(0f, 100f)
-                val estTotal = cur.totalBytes.takeIf { it > 0L } ?: 100_000_000L
                 val partFile = File("$targetNoExt.${cur.audioExt}.part")
-                val diskBytes = if (partFile.exists()) partFile.length() else (estTotal * (pct / 100f)).toLong()
+                val diskBytes = if (partFile.exists()) {
+                    partFile.length()
+                } else if (cur.totalBytes > 0L) {
+                    (cur.totalBytes * (pct / 100f)).toLong()
+                } else {
+                    0L
+                }
                 val dt = ((now - lastTick) / 1000.0).coerceAtLeast(0.4)
                 val speed = if (diskBytes > lastBytes) ((diskBytes - lastBytes) / dt).toLong() else cur.speedBps
                 if (now - lastTick >= 800L) {
@@ -287,9 +324,14 @@ class DownloadRepository(private val context: Context) {
                 val isMuxing = vp.statusLine.contains("Merger", true) ||
                     vp.statusLine.contains("ExtractAudio", true) ||
                     pct >= 99.5f
+                val computedTotal = if (partFile.exists() && pct > 2f && diskBytes > 0L) {
+                    (diskBytes / (pct / 100f)).toLong()
+                } else {
+                    cur.totalBytes
+                }
                 videoItems[item.id] = cur.copy(
                     status = if (isMuxing) DownloadStatus.MUXING else DownloadStatus.DOWNLOADING,
-                    totalBytes = if (partFile.exists() && pct > 1f) ((diskBytes / (pct / 100f))).toLong() else estTotal,
+                    totalBytes = computedTotal,
                     downloadedBytes = diskBytes,
                     speedBps = speed.coerceAtLeast(0L),
                     etaSeconds = if (vp.etaSeconds > 0) vp.etaSeconds else null,
@@ -485,6 +527,11 @@ class DownloadRepository(private val context: Context) {
             if (!root.optBoolean("ok", false)) {
                 throw IllegalStateException(root.optString("error", "Failed to add torrent"))
             }
+            root.optJSONObject("item")?.let {
+                runCatching { parseRustItem(it) }.getOrNull()?.let { parsed ->
+                    rustItemsCache[parsed.id] = parsed
+                }
+            }
             refreshMergedDownloads()
             _messages.tryEmit("Torrent added: ${torrent.name}")
             Unit
@@ -539,6 +586,8 @@ class DownloadRepository(private val context: Context) {
                     put("isAudioOnly", item.isAudioOnly)
                     put("audioExt", item.audioExt)
                     put("audioBitrateOpt", item.audioBitrateOpt ?: "")
+                    put("playerClient", item.playerClient ?: "")
+                    put("useRemoteEjs", item.useRemoteEjs)
                     put("mimeType", item.mimeType)
                     put("error", item.error ?: "")
                 }
@@ -582,6 +631,8 @@ class DownloadRepository(private val context: Context) {
                     isAudioOnly = o.optBoolean("isAudioOnly", false),
                     audioExt = o.optString("audioExt", "mp4"),
                     audioBitrateOpt = o.optString("audioBitrateOpt").takeIf { it.isNotBlank() },
+                    playerClient = o.optString("playerClient").takeIf { it.isNotBlank() },
+                    useRemoteEjs = o.optBoolean("useRemoteEjs", true),
                     mimeType = o.optString("mimeType", FileActions.guessMimeType(destPath))
                 )
             }

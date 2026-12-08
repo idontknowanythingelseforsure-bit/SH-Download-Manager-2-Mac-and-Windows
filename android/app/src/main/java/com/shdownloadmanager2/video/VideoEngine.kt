@@ -99,17 +99,36 @@ object VideoEngine {
         return "https://www.instagram.com/p/$code/embed/"
     }
 
+    private data class FormatCandidate(
+        val formatId: String,
+        val hasAudio: Boolean,
+        val estTotalBytes: Long,
+        val score: Int
+    )
+
+    private data class YtProfile(
+        val url: String,
+        val playerClient: String?,
+        val useRemoteEjs: Boolean
+    )
+
     private fun applyCommonOptions(
         context: Context,
         request: YoutubeDLRequest,
         url: String,
-        playerClient: String?
+        playerClient: String?,
+        useRemoteEjs: Boolean
     ) {
+        val ytdlpCache = File(context.cacheDir, "ytdlp_cache").apply { mkdirs() }
+        request.addOption("--cache-dir", ytdlpCache.absolutePath)
         request.addOption("--no-playlist")
         request.addOption("--no-warnings")
         request.addOption("--no-update")
         request.addOption("--force-ipv4")
         request.addOption("--geo-bypass")
+        if (useRemoteEjs && isYouTubeUrl(url)) {
+            request.addOption("--remote-components", "ejs:github")
+        }
         CookieBridge.exportCookiesFile(context, url)?.let { cookieFile ->
             request.addOption("--cookies", cookieFile.absolutePath)
         }
@@ -127,46 +146,61 @@ object VideoEngine {
     fun inspectUrl(context: Context, url: String): Result<InspectedVideo> = runCatching {
         ensureUpdatedIfNeeded(context, force = false)
 
-        val candidates: List<Pair<String, String?>> = when {
+        val candidates: List<YtProfile> = when {
             isYouTubeUrl(url) -> listOf(
-                url to "android,web_safari",
-                url to "android_vr,tv,mweb",
-                url to null
+                YtProfile(url, null, useRemoteEjs = true),
+                YtProfile(url, "tv,web_safari,android_vr", useRemoteEjs = true),
+                YtProfile(url, "android_vr,tv", useRemoteEjs = false),
+                YtProfile(url, null, useRemoteEjs = false)
             )
             isInstagramUrl(url) -> listOfNotNull(
-                url to null,
-                instagramEmbedUrl(url)?.let { it to null }
+                YtProfile(url, null, useRemoteEjs = false),
+                instagramEmbedUrl(url)?.let { YtProfile(it, null, useRemoteEjs = false) }
             )
-            else -> listOf(url to null)
+            else -> listOf(YtProfile(url, null, useRemoteEjs = false))
         }
 
+        var bestPartial: InspectedVideo? = null
         var lastError: Throwable? = null
-        for ((idx, pair) in candidates.withIndex()) {
-            val (targetUrl, playerClient) = pair
-            if (idx > 0) {
+        for ((idx, profile) in candidates.withIndex()) {
+            if (idx > 0 && bestPartial == null) {
                 ensureUpdatedIfNeeded(context, force = true, preferNightly = true)
             }
             val attempt = runCatching {
-                val request = YoutubeDLRequest(targetUrl).apply {
+                val request = YoutubeDLRequest(profile.url).apply {
                     addOption("--dump-single-json")
-                    applyCommonOptions(context, this, targetUrl, playerClient)
+                    applyCommonOptions(context, this, profile.url, profile.playerClient, profile.useRemoteEjs)
                 }
                 val response = YoutubeDL.getInstance().execute(request)
                 val raw = response.out.trim()
                 val jsonLine = raw.lines().lastOrNull { it.trimStart().startsWith("{") }
                     ?: throw IllegalStateException("No video metadata returned for this URL.")
-                parseInspectedVideo(url, JSONObject(jsonLine))
+                parseInspectedVideo(url, JSONObject(jsonLine), profile.playerClient, profile.useRemoteEjs)
             }
             if (attempt.isSuccess) {
-                return@runCatching attempt.getOrThrow()
+                val parsed = attempt.getOrThrow()
+                val videoCount = parsed.options.count { it.isVideo }
+                if (!isYouTubeUrl(url) || videoCount > 1) {
+                    return@runCatching parsed
+                }
+                // Only 1 resolution (likely 360p without EJS): save as fallback and try next profile
+                if (bestPartial == null || videoCount > bestPartial.options.count { it.isVideo }) {
+                    bestPartial = parsed
+                }
+            } else {
+                lastError = attempt.exceptionOrNull()
+                Log.w(TAG, "inspectUrl attempt #$idx (client=${profile.playerClient}, ejs=${profile.useRemoteEjs}) failed", lastError)
             }
-            lastError = attempt.exceptionOrNull()
-            Log.w(TAG, "inspectUrl attempt #$idx (url=$targetUrl client=$playerClient) failed", lastError)
         }
-        throw IllegalStateException(condenseError(lastError?.message))
+        bestPartial ?: throw IllegalStateException(condenseError(lastError?.message))
     }
 
-    private fun parseInspectedVideo(url: String, obj: JSONObject): InspectedVideo {
+    private fun parseInspectedVideo(
+        url: String,
+        obj: JSONObject,
+        playerClient: String?,
+        useRemoteEjs: Boolean
+    ): InspectedVideo {
         val entry = if (obj.has("entries") && !obj.isNull("entries")) {
             val arr = obj.getJSONArray("entries")
             if (arr.length() > 0) arr.getJSONObject(0) else obj
@@ -188,13 +222,15 @@ object VideoEngine {
             uploader = uploader,
             durationSeconds = duration,
             thumbnailUrl = thumbnail,
+            playerClient = playerClient,
+            useRemoteEjs = useRemoteEjs,
             options = buildOptionsFromJson(entry)
         )
     }
 
     private fun buildOptionsFromJson(entry: JSONObject): List<VideoFormatOption> {
         val formatsArr = entry.optJSONArray("formats")
-        val bestByHeight = linkedMapOf<Int, Pair<String, Long>>()
+        val bestByHeight = linkedMapOf<Int, FormatCandidate>()
         var bestAudioBytes = 0L
 
         if (formatsArr != null) {
@@ -216,10 +252,14 @@ object VideoEngine {
                         val hasAudioAlready = acodec != "none"
                         val estTotal = if (hasAudioAlready) bytes else (bytes + bestAudioBytes)
                         val ext = f.optString("ext", "")
+                        var score = 0
+                        if (ext == "mp4") score += 4
+                        if (vcodec.startsWith("avc")) score += 3
+                        if (hasAudioAlready) score += 2
+                        if (estTotal > 0L) score += 1
                         val existing = bestByHeight[height]
-                        val scoreBoost = ext == "mp4" || vcodec.startsWith("avc")
-                        if (existing == null || (scoreBoost && estTotal > 0L)) {
-                            bestByHeight[height] = fid to estTotal
+                        if (existing == null || score > existing.score) {
+                            bestByHeight[height] = FormatCandidate(fid, hasAudioAlready, estTotal, score)
                         }
                     }
                 }
@@ -229,16 +269,20 @@ object VideoEngine {
         val sortedHeights = bestByHeight.keys.sortedDescending()
         val videoOpts = if (sortedHeights.isNotEmpty()) {
             sortedHeights.map { h ->
-                val (_, estBytes) = bestByHeight.getValue(h)
+                val cand = bestByHeight.getValue(h)
                 val qTag = when {
+                    h >= 4320 -> "${h}p 8K"
                     h >= 2160 -> "${h}p 4K"
                     h >= 1440 -> "${h}p QHD"
                     h >= 1080 -> "${h}p Full HD"
                     h >= 720 -> "${h}p HD"
                     else -> "${h}p"
                 }
-                val formatExpr = "bestvideo[height<=$h][ext=mp4]+bestaudio[ext=m4a]/" +
-                    "bestvideo[height<=$h]+bestaudio/best[height<=$h]/best"
+                val formatExpr = if (cand.hasAudio) {
+                    "${cand.formatId}/bv*[height<=$h][ext=mp4]+ba[ext=m4a]/bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b"
+                } else {
+                    "${cand.formatId}+ba[ext=m4a]/${cand.formatId}+ba/bv*[height<=$h][ext=mp4]+ba[ext=m4a]/bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b"
+                }
                 VideoFormatOption(
                     id = "v_$h",
                     isVideo = true,
@@ -247,7 +291,7 @@ object VideoEngine {
                     formatExpr = formatExpr,
                     outputExt = "mp4",
                     height = h,
-                    estimatedBytes = estBytes
+                    estimatedBytes = cand.estTotalBytes
                 )
             }
         } else {
@@ -257,7 +301,7 @@ object VideoEngine {
                     isVideo = true,
                     label = "${h}p (MP4 — Video + Audio)",
                     subLabel = "Best stream up to ${h}p merged with audio",
-                    formatExpr = "bestvideo[height<=$h]+bestaudio[ext=m4a]/bestvideo[height<=$h]+bestaudio/best[height<=$h]/best",
+                    formatExpr = "bv*[height<=$h]+ba[ext=m4a]/bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b",
                     outputExt = "mp4",
                     height = h,
                     estimatedBytes = 0L
@@ -272,7 +316,7 @@ object VideoEngine {
                 isVideo = false,
                 label = "M4A (AAC High — Best Audio)",
                 subLabel = "Original high-bitrate AAC audio track",
-                formatExpr = "bestaudio[ext=m4a]/bestaudio/best",
+                formatExpr = "ba[ext=m4a]/ba/b",
                 outputExt = "m4a",
                 height = 0,
                 estimatedBytes = audioBase,
@@ -284,7 +328,7 @@ object VideoEngine {
                 isVideo = false,
                 label = "MP3 320 kbps",
                 subLabel = "Maximum compatibility MP3 audio",
-                formatExpr = "bestaudio[ext=m4a]/bestaudio/best",
+                formatExpr = "ba/b",
                 outputExt = "mp3",
                 height = 0,
                 estimatedBytes = if (audioBase > 0) (audioBase * 1.2).toLong() else 0L,
@@ -296,7 +340,7 @@ object VideoEngine {
                 isVideo = false,
                 label = "MP3 192 kbps (Balanced)",
                 subLabel = "Great quality & compact size",
-                formatExpr = "bestaudio[ext=m4a]/bestaudio/best",
+                formatExpr = "ba/b",
                 outputExt = "mp3",
                 height = 0,
                 estimatedBytes = if (audioBase > 0) (audioBase * 0.85).toLong() else 0L,
@@ -308,7 +352,7 @@ object VideoEngine {
                 isVideo = false,
                 label = "MP3 128 kbps",
                 subLabel = "Smallest MP3 audio size",
-                formatExpr = "bestaudio[ext=m4a]/bestaudio/best",
+                formatExpr = "ba/b",
                 outputExt = "mp3",
                 height = 0,
                 estimatedBytes = if (audioBase > 0) (audioBase * 0.6).toLong() else 0L,
@@ -334,25 +378,32 @@ object VideoEngine {
         isAudioOnly: Boolean,
         outputExt: String,
         audioBitrateOpt: String?,
+        preferredClient: String? = null,
+        preferredRemoteEjs: Boolean = true,
         onProgress: (VideoProgress) -> Unit
     ): Result<String> = runCatching {
         ensureUpdatedIfNeeded(context, force = false)
 
-        val strategies: List<Pair<String?, String>> = if (isYouTubeUrl(url)) {
+        val safeFallbackExpr = if (isAudioOnly) "ba/b" else "bv*+ba/b"
+        val strategies: List<Triple<String?, Boolean, String>> = if (isYouTubeUrl(url)) {
             listOf(
-                "android,web_safari" to formatExpr,
-                "android_vr,tv,mweb" to formatExpr,
-                "android" to if (isAudioOnly) "bestaudio/best" else "bestvideo+bestaudio/best"
-            )
+                Triple(preferredClient, preferredRemoteEjs, formatExpr),
+                Triple(null, true, safeFallbackExpr),
+                Triple("tv,web_safari,android_vr", true, safeFallbackExpr),
+                Triple("android_vr,tv", false, safeFallbackExpr),
+                Triple(null, false, if (isAudioOnly) "b" else "b")
+            ).distinct()
         } else {
-            listOf(null to formatExpr)
+            listOf(
+                Triple(null, false, formatExpr),
+                Triple(null, false, safeFallbackExpr)
+            )
         }
 
         var lastErr: Throwable? = null
         for ((idx, strategy) in strategies.withIndex()) {
-            val (client, expr) = strategy
+            val (client, useEjs, expr) = strategy
             if (idx > 0 && isYouTubeUrl(url)) {
-                // Force a fresh yt-dlp update (nightly fallback) before retrying after 403/failure
                 ensureUpdatedIfNeeded(context, force = true, preferNightly = true)
             }
             val attempt = runCatching {
@@ -363,7 +414,7 @@ object VideoEngine {
                     addOption("--newline")
                     addOption("--no-mtime")
                     addOption("--retries", "3")
-                    applyCommonOptions(context, this, url, client)
+                    applyCommonOptions(context, this, url, client, useEjs)
                     if (isAudioOnly) {
                         addOption("-x")
                         addOption("--audio-format", outputExt)
