@@ -470,6 +470,7 @@ class DownloadRepository(private val context: Context) {
             }
             refreshMergedDownloads()
             _messages.tryEmit("Torrent added: ${torrent.name}")
+            Unit
         }
     }
 
