@@ -1,0 +1,34 @@
+[package]
+name = "mdm-android-ffi"
+description = "Android JNI bridge exposing mdm-engine and mdm-torrent for SH Download Manager 2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "shdm2_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+chrono.workspace = true
+craft-atomic.workspace = true
+jni = "0.22"
+mdm-engine.workspace = true
+mdm-torrent.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

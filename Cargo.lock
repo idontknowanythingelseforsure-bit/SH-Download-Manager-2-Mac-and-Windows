@@ -4427,6 +4427,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mdm-android-ffi"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "craft-atomic",
+ "jni",
+ "mdm-engine",
+ "mdm-torrent",
+ "reqwest 0.13.5",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "mdm-app"
 version = "1.0.0"
 dependencies = [
