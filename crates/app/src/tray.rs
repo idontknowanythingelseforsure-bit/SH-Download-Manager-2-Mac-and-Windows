@@ -98,6 +98,9 @@ impl Tray {
         if let Some(v) = std::env::var_os("MDM_TEST_TRAY_VISIBLE") {
             return v == "1";
         }
+        #[cfg(windows)]
+        let shown = self.tray.rect().is_some() || crate::win32::taskbar_present();
+        #[cfg(not(windows))]
         let shown = self.tray.rect().is_some();
         self.visible_checked
             .set(Some((shown, std::time::Instant::now())));

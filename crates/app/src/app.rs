@@ -6501,7 +6501,10 @@ impl App {
             }
             let ctx = ui.ctx();
             match bar.pressed {
-                Some(CaptionButton::Close) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Some(CaptionButton::Close) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.request_repaint();
+                }
                 Some(CaptionButton::Minimize) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true))
                 }

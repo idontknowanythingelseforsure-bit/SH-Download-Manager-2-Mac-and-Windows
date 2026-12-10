@@ -2325,6 +2325,16 @@ pub fn taskbar_progress(title: &str, progress: Option<f64>) {
     });
 }
 
+/// Whether Windows Explorer's taskbar (`Shell_TrayWnd`) is running, so a registered
+/// notification-area icon is reachable (including inside the overflow area `^` where
+/// `Shell_NotifyIconGetRect` returns `E_FAIL`).
+pub fn taskbar_present() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+    // SAFETY: NUL-terminated static class name; returns the taskbar HWND or null.
+    !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null()
+}
+
 /// A REG_SZ / REG_DWORD value under HKEY_CURRENT_USER\`key` (None when absent).
 fn reg_string(key: &str, name: &str) -> Option<String> {
     reg_string_in(
@@ -2793,7 +2803,7 @@ mod startup_tests {
         assert!(startup_outdated(&format!("\"{EXE}\""), exe));
         // Written by hand: unquoted, in another case, with other slashes.
         assert!(startup_outdated(
-            r"c:\program files\mister download manager\MISTERDOWNLOADMANAGER.EXE",
+            r"c:\program files\sh download manager 2\SHDOWNLOADMANAGER2.EXE",
             exe
         ));
         assert!(startup_outdated(
